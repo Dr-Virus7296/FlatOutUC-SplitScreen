@@ -30,6 +30,9 @@ It works as a `d3d9.dll` proxy placed next to the game. **`Fouc.exe` on disk is 
 - Players 3 and 4 get the drivers of bots that are left out of the race.
 - Minimap in derby for players with the half-screen HUD (configurable).
 
+**Music**
+- Music playlists can be loaded **from the game folder, without repacking the BFS archives**: put `playlist_title.bed`, `playlist_ingame.bed` and/or `playlist_stunt.bed` into `data/music/` in the game folder. If a file is there, the game uses it; if not, it reads the playlist from its BFS archive as usual. (Controlled by `ScriptOverride`.)
+
 **Sound**
 - One sound listener per view (up to 4), so every player hears the cars near his own camera.
 - Every human car plays its engine in its own sound channel group, so 3–4 engines are all audible.
@@ -61,7 +64,7 @@ The file is only read, never written. A missing file or a missing option means t
 | `Borderless` | `2` | `2` = with 2+ monitors run the game as a borderless window (lets player 2 be shown on the GPU at full resolution); `1` = always; `0` = never (then a slower copy path is used). |
 | `Player2Width` | `0` | Width of player 2's picture on the slower copy path only; `0` = full size. |
 | `Player2Background` | empty | Picture for the idle screen of monitor 2 in the lobby (`.tga` / `.bmp`, 24/32 bit, path relative to the game folder). Empty = look for `multiscreen_bg.tga/.bmp`, else a built-in background; `none` = built-in only. |
-| `ScriptOverride` | `1` | `1` = the script additions of the patch are applied while the game loads its scripts; `0` = the game uses its scripts as they are. |
+| `ScriptOverride` | `1` | `1` = the script additions of the patch are applied while the game loads its scripts, and loose music playlists from `data/music/` are used; `0` = all of this is off and the game uses its scripts and playlists as they are. |
 | `SplitMap` | `15` | Derby minimap for players with the half-screen HUD (bits: 1 = P1, 2 = P2, 4 = P3, 8 = P4). |
 | `AudioListeners` | `4` | Sound listeners = cameras of players 1…n (1–4). |
 | `DriverLooks` | `1` | Players 3 and 4 get drivers of bots that are left out. |
