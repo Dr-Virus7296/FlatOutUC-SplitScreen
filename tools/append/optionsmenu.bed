@@ -1,0 +1,125 @@
+
+--// =================================================================================================================================
+--// UC split screen patch (added at the end of this script by d3d9.dll while the game loads it; nothing above was changed).
+--// Separate keys for player 2 in "controller setup" (keyboard): a second column with 11 rows "P2". Needs d3d9.dll (Input.*2
+--// functions); without it nothing is added. How it is done without touching the original code:
+--//  - the P2 rows are added to key_config; their button numbers carry P2OFF, and the Input functions used by the options menu
+--//    (GetButtonName, RemapBegin, Remap, RemapEnd, SaveActionMap) are wrapped: a number >= P2OFF means player 2's key map;
+--//  - the two-column layout is made while the original create_options builds this list (Frame / CopyTable see half rows);
+--//  - the "P2" tag is created after the original create_option and follows the alpha of its value in menu_options.update.
+--// =================================================================================================================================
+do
+	local function sstrace(n) if Input and Input.SetMenuMirror then pcall(function() Input.SetMenuMirror(n) end) end end
+	local P2OFF = 65536
+	local p2first
+
+	local ok = pcall(function()
+		if not (Input and Input.RemapBegin2 and Input.GetButtonName2) then error("no d3d9.dll player 2 keys") end
+
+		--// ---- rows: the player 1 key rows become half wide (left column), the player 2 rows go to the right column
+		for i = 2, table.getn(key_config) do
+			if key_config[i].type == TYPE_KEY then key_config[i].half = true end
+		end
+		local p2rows = {
+			{ CONFIG_THROTTLE, Input.CONTROLLER_BUTTON_UP },
+			{ CONFIG_BRAKE, Input.CONTROLLER_BUTTON_DOWN },
+			{ CONFIG_STEERLEFT, Input.CONTROLLER_BUTTON_LEFT },
+			{ CONFIG_STEERRIGHT, Input.CONTROLLER_BUTTON_RIGHT },
+			{ CONFIG_GEARUP, Input.CONTROLLER_BUTTON_RIGHT_TRIGGER },
+			{ CONFIG_GEARDOWN, Input.CONTROLLER_BUTTON_LEFT_TRIGGER },
+			{ CONFIG_RAGDOLL, Input.CONTROLLER_BUTTON_B },
+			{ CONFIG_HANDBRAKE, Input.CONTROLLER_BUTTON_A },
+			{ CONFIG_CAMERA, Input.CONTROLLER_BUTTON_Y },
+			{ CONFIG_RESET, Input.CONTROLLER_BUTTON_EXTRA2 },
+			{ CONFIG_LOOK, Input.CONTROLLER_BUTTON_EXTRA1 },
+		}
+		for k, r in ipairs(p2rows) do
+			local row = { title=TRANSLATOR(r[1]), type=TYPE_KEY, p2=true, half=true, col2=true, data = { r[2] + P2OFF } }
+			if k == 1 then row.ypos = 104; p2first = row end     --// corrected to the y of the first left row while the list is built
+			table.insert(key_config, row)
+		end
+
+		--// ---- player 2's key map through the Input functions the menu already calls
+		local p2active = false
+		local oGBN, oRB, oR, oRE, oSAM = Input.GetButtonName, Input.RemapBegin, Input.Remap, Input.RemapEnd, Input.SaveActionMap
+		local function isp2(b) return type(b) == "number" and b >= P2OFF end
+		Input.GetButtonName = function(c, b)
+			if isp2(b) then return Input.GetButtonName2(0, b - P2OFF) end
+			return oGBN(c, b)
+		end
+		Input.RemapBegin = function(c, b)
+			if isp2(b) then p2active = true; return Input.RemapBegin2(0, b - P2OFF) end
+			p2active = false
+			return oRB(c, b)
+		end
+		Input.Remap = function(c)
+			if p2active then return Input.Remap2(0) end
+			return oR(c)
+		end
+		Input.RemapEnd = function(c)
+			if p2active then return Input.RemapEnd2(0) end
+			return oRE(c)
+		end
+		Input.SaveActionMap = function(c)
+			if p2active then p2active = false; return Input.SaveActionMap2(0) end
+			return oSAM(c)
+		end
+
+		--// ---- "P2" tag next to each player 2 row
+		local oCO = create_option
+		create_option = function(item, parent)
+			oCO(item, parent)
+			if item.p2 and parent and parent.value then
+				local t = StaticText{Title=L"P2",Position=POS(10,0),Font=fontextratiny(),Align=FONTF_LEFT,Color=GetPaletteColor(33),Parent=parent}
+				t:SetAlpha(0)
+				parent.value.tag = t
+			end
+		end
+		local oUpd = menu_options.update
+		menu_options.update = function(self, time)
+			local r = oUpd(self, time)
+			for k, v in ipairs(key_config) do
+				if v.p2 and v.frame and v.frame.value and v.frame.value.tag then
+					pcall(function() v.frame.value.tag:SetAlpha(v.frame.value:GetAlpha()) end)
+				end
+			end
+			return r
+		end
+
+		--// ---- two columns: while the original create_options builds key_config, rows marked half get half width
+		local oCOS = create_options
+		create_options = function(opts, pos)
+			if opts ~= key_config then return oCOS(opts, pos) end
+			local rows = {}
+			for k, v in ipairs(opts) do if v.title then table.insert(rows, v) end end
+			local ri, cur, gfxdone, ipdone, firsty = 0, nil, true, true, nil
+			local oFrame, oCopy = Frame, CopyTable
+			Frame = function(a)
+				if type(a) == "table" and a.Parent == nil and type(a.Size) == "table" and a.Size[1] == 640 then
+					ri = ri + 1; cur = rows[ri]; gfxdone = false; ipdone = false
+					if cur and cur.half then
+						local y = (type(a.Position) == "table" and a.Position[2]) or 0
+						if not cur.col2 and not firsty then
+							firsty = y
+							if p2first then p2first.ypos = y end
+						end
+						a.Position = POS(cur.col2 and 320 or ((type(a.Position) == "table" and a.Position[1]) or 0), y)
+						a.Size = SIZE(320, a.Size[2])
+					end
+				elseif type(a) == "table" and cur and cur.half and not gfxdone and a.Parent ~= nil and type(a.Size) == "table" and a.Size[1] == 640 then
+					gfxdone = true
+					a.Size = SIZE(320, a.Size[2])
+				end
+				return oFrame(a)
+			end
+			CopyTable = function(t)
+				if cur and cur.half and not ipdone then ipdone = true; return POS(160, 4) end
+				return oCopy(t)
+			end
+			local okc, err = pcall(oCOS, opts, pos)
+			Frame, CopyTable = oFrame, oCopy
+			if not okc then sstrace(915); error(err) end
+		end
+	end)
+	sstrace(ok and 205 or 905)
+end

@@ -1,0 +1,28 @@
+
+--// Split screen lobby (UC splitscreen patch, v34): LAZY loading.
+--// Before v34 this script ran dofile("data/splitscreen/lobby.bed") while the script itself was loaded, so the lobby code
+--// (5 dofile of data/menu/*.bed resources, a new menu created with CreateMenuFromTemplate) was always executed, also in the
+--// network game. In v33 switching this block off (multiplayermenu=0) fixed joining a network session.
+--// Now only two small stubs are defined here; lobby.bed is loaded the first time the player picks SPLIT SCREEN (or when a split
+--// screen race ends), so the network game never sees any of the lobby code.
+do
+	local function trace(n) if Input and Input.SetMenuMirror then pcall(function() Input.SetMenuMirror(n) end) end end
+	local tried = false
+	local function load_lobby()
+		if tried then return false end
+		tried = true
+		trace(103)	-- lobby.bed requested
+		local ok = pcall(function() dofile("data/splitscreen/lobby.bed") end)
+		if not ok then trace(903) end	-- lobby.bed failed to load
+		return ok
+	end
+	local stub_enter, stub_next
+	stub_enter = function()
+		if load_lobby() and EnterSplitScreen ~= stub_enter then EnterSplitScreen() end
+	end
+	stub_next = function()
+		if load_lobby() and SplitScreenSelectNextRace ~= stub_next then SplitScreenSelectNextRace() end
+	end
+	EnterSplitScreen = stub_enter
+	SplitScreenSelectNextRace = stub_next
+end

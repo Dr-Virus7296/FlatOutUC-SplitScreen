@@ -1,0 +1,182 @@
+
+--// =================================================================================================================================
+--// UC split screen patch (added at the end of this script by d3d9.dll while the game loads it; nothing above was changed).
+--// Split screen race selection: the original opens the main menu instead of this menu and has no derby / pong; the developers'
+--// split screen item list is kept (found by title, not by position), our actions are put into it, derby and pong are added.
+--// =================================================================================================================================
+do
+	local function sstrace(n) if Input and Input.SetMenuMirror then pcall(function() Input.SetMenuMirror(n) end) end end
+
+	-- Split screen: pick a track (id = TRACKTYPE_*, nil = race categories) for the lobby.
+	-- rule  : value for PreRace.Rules (or nil, the track decides)
+	-- extra : fields added to the selection that goes to the lobby (Rules, DerbyType, NumHunters, ModeTag)
+	-- backname : menu to return to
+	function splitpick(id,rule,extra,backname)
+		local f=function()
+			local back=entermenu(backname or "menu_singleplayer")
+			local ok=okaction
+			if extra then
+				ok=function(selection)
+					for k,v in pairs(extra) do
+						selection[k]=v
+					end
+					okaction(selection)
+				end
+			end
+			if id then
+				EnterSingleRaceSelection(back,id,ok,rule)
+			else
+				-- race categories: "back" from the track list returns to the category list (original behaviour),
+				-- "back" from the category list itself leaves to our menu (SplitSetRaceBack is defined by SingleRaceMenu.bed)
+				EnterSingleRaceSelection(nil,id,ok,rule)
+				if SplitSetRaceBack then
+					SplitSetRaceBack(back)
+				end
+			end
+		end
+		return f
+	end
+
+	local ok1 = pcall(function()
+		EnterSplitScreenRaceSelection = function(splitscreen_, okaction_, backaction_)
+			splitscreen = splitscreen_
+			okaction = okaction_
+			backaction = backaction_
+			EnterMenu("menu_singleplayer")
+		end
+	end)
+
+	local ok2 = pcall(function()
+		local orig = menu_singleplayer.create
+		if not orig then error("no menu_singleplayer.create") end
+		menu_singleplayer.create = function(self)
+			orig(self)
+			if not splitscreen then return end
+			local okc = pcall(function()
+				local T_RACE, T_DERBY, T_EVENT = TRANSLATOR(ICON_SINGLERACE), TRANSLATOR(ICON_SINGLEDERBY), TRANSLATOR(ICON_SINGLEEVENT)
+				local known = {
+					[T_RACE]  = { splitpick(nil), { name=T_RACE, description=TRANSLATOR(SINGLERACE_DESCRIPTION), image="singleplayer_image_race" } },
+					[T_EVENT] = { splitpick(TRACKTYPE_EVENT), { name=T_EVENT, description=TRANSLATOR(SINGLEEVENT_DESCRIPTION), image="singleplayer_image_event" } },
+				}
+				local derby_item = { T_DERBY, entermenu("menu_singleplayer_splitderby"), ICON(self,"icon_derbies") }
+				local derby_desc = { name=T_DERBY, description=TRANSLATOR(SINGLEDERBY_DESCRIPTION), image="singleplayer_image_derby" }
+				local list, desc, derby_done = {}, {}, false
+				for i = 1, table.getn(self.items) do
+					local v = self.items[i]
+					if type(v) == "table" and v[1] ~= T_DERBY then
+						local k = known[v[1]]
+						if k then v[2] = k[1] end
+						table.insert(list, v)
+						table.insert(desc, (k and k[2]) or items[i] or { name=v[1], description=v[1], image="singleplayer_image_race" })
+						if v[1] == T_RACE and not derby_done then
+							table.insert(list, derby_item); table.insert(desc, derby_desc); derby_done = true
+						end
+					end
+				end
+				if not derby_done then
+					table.insert(list, 1, derby_item); table.insert(desc, 1, derby_desc)
+				end
+				table.insert(list, { TRANSLATOR(MULTIPLAYER_GAMEMODE_PONGRACE), splitpick(nil, GR_PONGRACE, {ModeTag="PONG"}), ICON(self,"icon_sp_single_race") })
+				table.insert(desc, { name=TRANSLATOR(MULTIPLAYER_GAMEMODE_PONGRACE), description=TRANSLATOR(MULTIPLAYER_GAMEMODE_PONGRACE_DESCRIPTION), image="singleplayer_image_race" })
+				self.items = list
+				items = desc
+			end)
+			if not okc then sstrace(913) end
+		end
+	end)
+
+	--// ---------------------------------------------------------------------------------------------------------------------------------
+	--// SPLIT SCREEN: derby type selection (wrecking / deathmatch)
+	--// ---------------------------------------------------------------------------------------------------------------------------------
+	local ok3 = pcall(function()
+
+local derbyitems = { }
+
+local function splitderby(extra)
+	return splitpick(TRACKTYPE_DERBY, nil, extra, "menu_singleplayer_splitderby")
+end
+
+menu_singleplayer_splitderby = CreateMenuFromTemplate("template_basic")
+
+menu_singleplayer_splitderby.options.title=TRANSLATOR(ICON_SINGLEDERBY)
+menu_singleplayer_splitderby.back = entermenu("menu_singleplayer")
+
+function menu_singleplayer_splitderby.create(self)
+	self.parent:create(self)
+
+	self:addResource("game_mode_selector.tga",game_mode_selector,game_mode_selector_size)
+	self:addResource("cup_final_results_elements1.tga",cup_final_results_elements1,cup_final_results_elements1_size)
+	self:addResource("garage_elements1.tga",garage_elements1,garage_elements1_size)
+
+	self:loadResources()
+
+	self.items={
+		{ TRANSLATOR(MULTIPLAYER_GAMEMODE_WRECKINGDERBY), splitderby({Rules=GR_DERBY, DerbyType=DERBY_WRECKING, ModeTag="WRECKING"}), ICON(self,"icon_derbies") },
+		{ TRANSLATOR(ARCADEMODE_DMDERBY), splitderby({Rules=GR_DERBY, DerbyType=DERBY_FRAG, ModeTag="DEATHMATCH"}), ICON(self,"icon_derbies") },
+	}
+	derbyitems = {
+		[1] = { name=TRANSLATOR(MULTIPLAYER_GAMEMODE_WRECKINGDERBY), description=TRANSLATOR(MULTIPLAYER_GAMEMODE_WRECKINGDERBY_DESCRIPTION), image="singleplayer_image_derby" },
+		[2] = { name=TRANSLATOR(ARCADEMODE_DMDERBY), description=TRANSLATOR(MULTIPLAYER_GAMEMODE_FRAGDERBY_DESCRIPTION), image="singleplayer_image_derby" },
+	}
+end
+
+function menu_singleplayer_splitderby.init(self)
+	self.parent:init(self)
+
+	Frame{Position=POS(284,72+12),Size=SIZE(58,32)}:AttachResource(self:getResource("upshop_top_n_bottom_infotxt_bar_ang"))
+	Frame{Position=POS(342,72+12),Size=SIZE(298,32)}:AttachResource(self:getResource("upshop_top_n_bottom_infotxt_bar"))
+
+	StaticText{Name="type_name",Position=POS(441,79+12),Align=FONTF_CENTER,Font=fontlarge(),Color=GetPaletteColor(33)}
+
+	Frame{Position=POS(295,109+12),Size=SIZE(49,130)}:AttachResource(self:getResource("upshop_mid_infotxt_bar_ang"))
+	Frame{Position=POS(344,109+12),Size=SIZE(296,130)}:AttachResource(self:getResource("upshop_mid_infotxt_bar"))
+
+	Frame{Position=POS(0,72+12),Size=SIZE(273,143)}:AttachResource(self:getResource("big_bottom"))
+	Frame{Position=POS(273,72+12),Size=SIZE(45,143)}:AttachResource(self:getResource("big_bottom_ang"))
+
+	Frame{Position=POS(0,215+12),Size=SIZE(313,101)}:AttachResource(self:getResource("big_bottom_race_sel"))
+	Frame{Position=POS(313,215+12),Size=SIZE(34,101)}:AttachResource(self:getResource("big_bottom_race_sel_ang"))
+
+	Frame{Position=POS(332,251),Size=SIZE(48,77)}:AttachResource(self:getResource("upshop_mid_infotxt_bar_ang2"))
+	Frame{Position=POS(380,251),Size=SIZE(260,77)}:AttachResource(self:getResource("upshop_mid_infotxt_bar2"))
+
+	StaticText{Name="type_description",Position=POS(310,120+12),TextLineAdjust=6,Size=SIZE(270,300),Font=fontmedium(),Color=GetPaletteColor(34)}
+
+	Frame{Name="type_image",Position=POS(0,98),Size=SIZE(332,219)}
+end
+
+function menu_singleplayer_splitderby.buttonChange(self,oldbutton,newbutton)
+	local d = derbyitems[newbutton]
+	if not d then return end
+	W("type_name"):SetTitle(d.name)
+	W("type_description"):SetTitle(d.description)
+	W("type_description"):WordWrap()
+	-- fall back to the race picture if the derby picture is not in this resource set
+	local ok,res = pcall(function() return self:getResource(d.image) end)
+	if not ok or not res then
+		res = self:getResource("singleplayer_image_race")
+	end
+	W("type_image"):AttachResource(res)
+end
+
+function menu_singleplayer_splitderby.update(self,time)
+	self.parent:update(self,time)
+end
+
+function menu_singleplayer_splitderby.startshow(self)
+	self.parent:startshow(self)
+end
+
+function menu_singleplayer_splitderby.starthide(self)
+	self.parent:starthide(self)
+end
+
+function menu_singleplayer_splitderby.deinit(self)
+	self.parent:deinit(self)
+end
+
+
+	end)
+
+	sstrace((ok1 and ok2 and ok3) and 203 or 903)
+end

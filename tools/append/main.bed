@@ -1,0 +1,24 @@
+
+--// =================================================================================================================================
+--// UC split screen patch (added at the end of this script by d3d9.dll while the game loads it; nothing above was changed).
+--// Only wrappers: the original functions run as they are. If a name used here does not exist any more, that part is skipped,
+--// the game works as without the patch and multiscreen.log shows a "Lua trace 9xx" line.
+--// =================================================================================================================================
+do
+	local function sstrace(n) if Input and Input.SetMenuMirror then pcall(function() Input.SetMenuMirror(n) end) end end
+	local ok = pcall(function()
+		--// race aborted in split screen: back to the split screen lobby (the original goes to the main menu)
+		local orig = raceresult[RESULT_ABORTED]
+		if not orig then error("no race_aborted") end
+		raceresult[RESULT_ABORTED] = function(a, b, c)
+			if db.GameFlow.PreRace.Mode == GM_SPLITSCREEN and SplitScreenSelectNextRace then
+				Event:PostEvent(event(EVENT_MUSIC_MENU))
+				XBoxLive.GetRichPresence():SetContextValue(X_CONTEXT_PRESENCE, CONTEXT_PRESENCE_PRESENCE_MENU)
+				SplitScreenSelectNextRace()
+			else
+				return orig(a, b, c)
+			end
+		end
+	end)
+	sstrace(ok and 201 or 901)
+end

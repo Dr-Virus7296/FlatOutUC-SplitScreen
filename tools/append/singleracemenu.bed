@@ -1,0 +1,197 @@
+
+--// =================================================================================================================================
+--// UC split screen patch (added at the end of this script by d3d9.dll while the game loads it; nothing above was changed).
+--// Wrappers only: option "BOTS" in the track options of a split screen race, "back" from the race categories to the split screen
+--// menu, no online high score button (INFO) in the track selection.
+--// =================================================================================================================================
+do
+	local function sstrace(n) if Input and Input.SetMenuMirror then pcall(function() Input.SetMenuMirror(n) end) end end
+	local okall = true
+
+	-- ---------------------------------------------------------------------------------------------------------
+	-- SPLIT SCREEN: extra race option "BOTS" (shown only when this menu was opened from the split screen lobby,
+	-- i.e. when an ok-function was passed to EnterSingleRaceSelection).
+	-- Choices: OFF, 1 ... 10 bots. Stored in PreRace.NumPlayers as the TOTAL number of cars (2 players + bots),
+	-- 2 = no bots, 12 = 10 bots (the engine has 12 players at most). Read by d3d9.dll.
+	-- ---------------------------------------------------------------------------------------------------------
+	local split_bots_data = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 }
+
+	local split_bots_option = {
+		title = L"BOTS",
+		setting = "NumPlayers",
+		visualdata = { L"OFF", L"1", L"2", L"3", L"4", L"5", L"6", L"7", L"8", L"9", L"10" },
+		data = split_bots_data,
+		action = function(oldvalue, newvalue)
+			local v = split_bots_data[newvalue]
+			if v then
+				pcall(function() db.GameFlow.PreRace.NumPlayers = v end)
+			end
+		end,
+	}
+
+	-- SPLIT_BOTS_NUM is set when a split screen race has been selected. GameFlow.ClearRace() (called by the lobby
+	-- when the race starts) may reset PreRace, so the value is re-applied right after it. It is dropped again as soon
+	-- as the main menu is entered, so other game modes are never affected.
+	if not SPLIT_BOTS_HOOKED then
+		SPLIT_BOTS_HOOKED = true
+
+		if GameFlow and GameFlow.ClearRace then
+			local origclear = GameFlow.ClearRace
+			GameFlow.ClearRace = function(...)
+				local r = origclear(unpack(arg))
+				if SPLIT_BOTS_NUM then
+					pcall(function() db.GameFlow.PreRace.NumPlayers = SPLIT_BOTS_NUM end)
+				end
+				return r
+			end
+		end
+
+		if EnterMenu then
+			local origenter = EnterMenu
+			EnterMenu = function(menuname)
+				if menuname == "menu_mainmenu" then
+					SPLIT_BOTS_NUM = nil
+				end
+				return origenter(menuname)
+			end
+		end
+
+		-- the split screen race selection itself passes through EnterMenu("menu_mainmenu"): keep the value over that call
+		if EnterSplitScreenRaceSelection then
+			local origsel = EnterSplitScreenRaceSelection
+			EnterSplitScreenRaceSelection = function(...)
+				local keep = SPLIT_BOTS_NUM
+				local r = origsel(unpack(arg))
+				SPLIT_BOTS_NUM = keep
+				return r
+			end
+		end
+	end
+
+
+	--// "back" from the race categories of a split screen race goes to the split screen menu (set by splitpick, SingleplayerMenu.bed)
+	function SplitSetRaceBack(back)
+		if RaceSelectionState then RaceSelectionState.splitback = back end
+	end
+	if not pcall(function()
+		local orig = menu_singleplayer_racetype.back
+		menu_singleplayer_racetype.back = function()
+			local b = RaceSelectionState and RaceSelectionState.splitback
+			if b then
+				RaceSelectionState = nil
+				b()
+			elseif orig then
+				return orig()
+			end
+		end
+	end) then okall = false end
+
+	--// split screen: remember the number of bots of the chosen race (SPLIT_BOTS_NUM) before the lobby gets the selection
+	if not pcall(function()
+		local orig = EnterSingleRaceSelection
+		if not orig then error("no EnterSingleRaceSelection") end
+		EnterSingleRaceSelection = function(backfunction, type_, okfunction, rule)
+			if UCSS_NET then return orig(backfunction, type_, okfunction, rule) end   --// v32: network game: untouched
+			local ok = okfunction
+			if okfunction then
+				ok = function(selection)
+					local normal = true
+					pcall(function() normal = IsNormalRace() end)
+					if normal and selection and selection.NumPlayers then
+						SPLIT_BOTS_NUM = selection.NumPlayers
+					else
+						SPLIT_BOTS_NUM = nil
+					end
+					return okfunction(selection)
+				end
+			end
+			return orig(backfunction, type_, ok, rule)
+		end
+	end) then okall = false end
+
+	--// split screen: one more track option row, BOTS (a copy of the option list; the shared originals stay untouched)
+	if not pcall(function()
+		local orig = create_options
+		if not orig then error("no create_options") end
+		create_options = function(opts, pos)
+			if singlerace_selected and opts == track_options and type(opts) == "table" then
+				--// v42: at most 12 cars: OFF, 1 .. 12 - players bots (2 players: 10, 3: 9, 4: 8). SPLIT_HUMANS is set by the lobby.
+				local h = SPLIT_HUMANS
+				if type(h) ~= "number" or h < 2 or h > 4 then h = 2 end
+				split_bots_data = {}
+				local vis = { L"OFF" }
+				for n = h, 12 do
+					table.insert(split_bots_data, n)
+					if n > h then table.insert(vis, L(tostring(n - h))) end
+				end
+				split_bots_option.data = split_bots_data
+				split_bots_option.visualdata = vis
+				do	--// a value that is not offered any more (fewer bots allowed): 12 cars
+					local cur, ok2 = db.GameFlow.PreRace.NumPlayers, false
+					for i,v in ipairs(split_bots_data) do if v == cur then ok2 = true end end
+					if not ok2 then pcall(function() db.GameFlow.PreRace.NumPlayers = 12 end) end
+				end
+				local has = false
+				for i,v in ipairs(opts) do if v == split_bots_option then has = true end end
+				if not has then
+					local t = {}
+					for i,v in ipairs(opts) do t[i]=v end
+					t[table.getn(t)+1] = split_bots_option
+					--// first time (or an old/foreign value): default = 10 bots
+					local cur = db.GameFlow.PreRace.NumPlayers
+					local known = false
+					for i,v in ipairs(split_bots_data) do
+						if v == cur then known = true end
+					end
+					if not known then
+						pcall(function() db.GameFlow.PreRace.NumPlayers = 12 end)
+					end
+					track_options = t
+					opts = t
+				end
+			end
+			return orig(opts, pos)
+		end
+	end) then okall = false end
+
+	--// no online high scores (INFO) in the track selection: the button and its help text are removed
+	local hidinfo = false
+	if not pcall(function()
+		local orig = menu_singleplayer_trackselection.buttonPressed
+		menu_singleplayer_trackselection.buttonPressed = function(self, button, selected)
+			if button == KeyCodes.BUTTON_INFO then return end
+			if orig then return orig(self, button, selected) end
+		end
+		local oinit, odeinit = menu_singleplayer_trackselection.init, menu_singleplayer_trackselection.deinit
+		menu_singleplayer_trackselection.init = function(self)
+			hidinfo = true
+			return oinit(self)
+		end
+		menu_singleplayer_trackselection.deinit = function(self)
+			hidinfo = false
+			if odeinit then return odeinit(self) end
+		end
+	end) then okall = false end
+	pcall(function()
+		local orig = GUI.SetHelpButtons
+		if not orig then return end
+		GUI.SetHelpButtons = function(g, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10)
+			if hidinfo then
+				local src, dst = { a1, a2, a3, a4, a5, a6, a7, a8, a9, a10 }, {}
+				local i = 1
+				while i <= 10 do
+					if src[i] == nil then break end
+					if src[i] == BUTTON_INFO then
+						i = i + 2
+					else
+						table.insert(dst, src[i]); table.insert(dst, src[i+1]); i = i + 2
+					end
+				end
+				return orig(g, unpack(dst))
+			end
+			return orig(g, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10)
+		end
+	end)
+
+	sstrace(okall and 204 or 904)
+end

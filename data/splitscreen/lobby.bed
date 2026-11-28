@@ -1,0 +1,681 @@
+--///////////////////////////////////////////////////////////////////////////
+--// Split screen support for FlatOut: Ultimate Carnage (PC)  -  lobby, v40
+--///////////////////////////////////////////////////////////////////////////
+--// Flow:   Main menu -> SPLIT SCREEN -> split screen lobby (2..4 players)
+--//         In the lobby every player presses his own "+<name>" button with HIS controller (Enter on the keyboard, A on a pad):
+--//         that controller is his for the race, and his car selection opens at once. START RACE appears when every player has a
+--//         controller and a car (and a track is chosen). Players 3 and 4 can be added and removed; players 1 and 2 always stay.
+--//         After a race the game returns to the same lobby (main.bed calls SplitScreenSelectNextRace).
+--//
+--// One screen: 2 players = top / bottom (as before), 3-4 players = quarters.
+--// Multiscreen (2 monitors): player 1 on monitor 1, player 2 on monitor 2, player 3 on the monitor chosen with the key 1 / 2 when he is
+--// added, player 4 on the other one; a monitor with two players is split (top / bottom).
+--//
+--// d3d9.dll functions (v40): Input.GetConfirmDevice() -> 0 keyboard, 1..4 pad, -1 unknown; Input.SetClaim(player 0..3, code)
+--// (codes: -1 none, 0 keyboard, 100 keyboard 2 = player 2 keys, 1..4 pad); Input.SetPlayers(n, monitor of player 3);
+--// Input.SetLobbyInput(0 off / 1 lobby / 2 car selection, player 0..3); Input.GetDisplayKey() -> 0 / 1 / 2;
+--// Input.SetMenuMirror(n): 0 off, 2 menu on monitor 2 only (monitor 1 frozen), 5 menu on both monitors, 100+ trace point.
+--///////////////////////////////////////////////////////////////////////////
+
+dofile("data/menu/cup_next_race_elements.bed")
+dofile("data/menu/xbox_controller.bed")
+dofile("data/menu/garage_elements_2.bed")
+dofile("data/menu/flags.bed")
+dofile("data/menu/garage_elements1.bed")
+
+local SPLIT_MIN_PLAYERS = 2
+local SPLIT_MAX_PLAYERS = 4
+
+local function SplitTrace(n)
+	if Input and Input.SetMenuMirror then pcall(function() Input.SetMenuMirror(n) end) end
+end
+
+local function SplitMulti()
+	if SPLIT_MULTI == true then return true end
+	if SPLIT_MULTI == false then return false end
+	if not (Input and Input.GetMultiScreen) then return false end
+	local ok, v = pcall(function() return Input.GetMultiScreen() end)
+	return ok and v == 1
+end
+
+local function SplitMirror(v)
+	if Input and Input.SetMenuMirror then
+		pcall(function() Input.SetMenuMirror(v) end)
+	end
+end
+
+local function SplitCall(name, a, b)
+	if Input and Input[name] then
+		local ok, r = pcall(function() return Input[name](a, b) end)
+		if ok then return r end
+	end
+	return nil
+end
+
+-- the d3d9.dll knows the v40 lobby functions
+local function SplitHasV40()
+	return Input ~= nil and Input.GetConfirmDevice ~= nil and Input.SetClaim ~= nil and Input.SetPlayers ~= nil and Input.SetLobbyInput ~= nil
+end
+
+local SplitLobbyActive = false	-- the lobby menu is the one on screen
+local SplitAskMonitor = false	-- multiscreen: waiting for the key 1 / 2 (monitor of player 3)
+
+SplitTrace(102)	-- multiplayermenu.bed: lobby code reached
+
+-- SplitLobby = { players = { {name, car, carskin, carname, dev, mon}, ... }, race = <result of track selection> or nil, multi = bool }
+local SplitLobby = nil
+
+local function SplitN()
+	return table.getn(SplitLobby.players)
+end
+
+-- stunt tracks need the stunt cars
+local function SplitIsStunt()
+	local race = SplitLobby and SplitLobby.race
+	if not race then return false end
+	if race.RaceType == TRACKTYPE_STUNT or race.Rules == GR_STUNT then return true end
+	local level = race.Level and Levels[race.Level]
+	return level ~= nil and level.Rules == GR_STUNT
+end
+
+local function SplitCarList()
+	local list
+	if SplitIsStunt() then
+		list = CarlistStuntCarsUnlocked()
+	else
+		list = CarlistAllUnlocked()
+	end
+	if not list or table.getn(list) == 0 then
+		list = CarlistAllCars()
+	end
+	return list
+end
+
+-- player names typed in the lobby (wide strings): kept while the game runs
+local SplitNames = {}
+-- the last race that was started, to come back to it after a race
+local SplitLastRace = nil
+
+local function SplitNewPlayer(i)
+	return { name = SplitNames[i] or L("Player "..i), car = nil, carskin = nil, carname = nil, dev = nil, mon = nil }
+end
+
+local function SplitNewPlayers()
+	local players = {}
+	for i=1,SPLIT_MIN_PLAYERS do
+		players[i] = SplitNewPlayer(i)
+	end
+	players[1].mon = 1
+	players[2].mon = 2
+	return players
+end
+
+local function SplitGetLevel()
+	if SplitLobby and SplitLobby.race and SplitLobby.race.Level then
+		return Levels[SplitLobby.race.Level]
+	end
+	return nil
+end
+
+-- monitor of player 3 in multiscreen (1 or 2), 1 when there is no player 3
+local function SplitP3Monitor()
+	local p = SplitLobby and SplitLobby.players[3]
+	if p and p.mon == 2 then return 2 end
+	return 1
+end
+
+-- v46: monitors of all players as bits for d3d9.dll (bit i-1 = player i on monitor 2)
+local function SplitMonMask()
+	local m, b = 0, 1
+	for i = 1, SplitN() do
+		if SplitLobby.players[i].mon == 2 then m = m + b end
+		b = b * 2
+	end
+	return m
+end
+local function SplitMonCount(mon)
+	local c = 0
+	for i = 1, SplitN() do if SplitLobby.players[i].mon == mon then c = c + 1 end end
+	return c
+end
+
+-- tell d3d9.dll the number of players, the monitors and the controllers
+local function SplitSync()
+	if SplitLobby then SPLIT_HUMANS = SplitN() end	-- v42: the BOTS option (SingleRaceMenu.bed) offers at most 12 - players bots
+	if not SplitLobby or not SplitHasV40() then return end
+	SplitCall("SetPlayers", SplitN(), SplitMonMask())
+	for i = 1, SPLIT_MAX_PLAYERS do
+		local p = SplitLobby.players[i]
+		local d = -1
+		if p and p.dev then d = p.dev end
+		SplitCall("SetClaim", i - 1, d)
+	end
+end
+
+local function SplitDevName(d)
+	if d == nil then return "-" end
+	if d == 0 then return "KEYBOARD" end
+	if d == 100 then return "KEYBOARD 2" end
+	return "PAD "..d
+end
+
+-- after the track changed: give every player a car that is allowed on it (stunt cars on stunt tracks)
+local function SplitFixCars()
+	local list = SplitCarList()
+	for i=1,SplitN() do
+		local p = SplitLobby.players[i]
+		local found = false
+		for k=1,table.getn(list) do
+			if list[k].index == p.car then found = true end
+		end
+		if p.car and not found then
+			p.car = nil
+			p.carskin = nil
+			p.carname = nil
+		end
+	end
+end
+
+-- total number of cars (humans + bots) when the BOTS setting was not touched
+local function SplitDefaultNumPlayers(race)
+	local level = race.Level and Levels[race.Level]
+	if race.RaceType == TRACKTYPE_STUNT or race.Rules == GR_STUNT or (level and level.Rules == GR_STUNT) then
+		return SplitN()	-- stunts: no opponents
+	end
+	if race.RaceType == TRACKTYPE_DERBY or race.Rules == GR_DERBY or race.Rules == GR_HUNTER_PREY or (level and level.Rules == GR_DERBY) then
+		return 8		-- derby arenas: 8 cars
+	end
+	return 12
+end
+
+local function SplitLeaveInput()
+	SplitCall("SetLobbyInput", 0, 0)
+end
+
+local function SplitStartRace()
+	local race = SplitLobby.race
+	SplitLastRace = race
+	SplitLobbyActive = false
+	SplitMirror(0)
+	SplitLeaveInput()
+	SplitSync()
+	local players = SplitLobby.players
+
+	GameFlow.ClearRace()
+	CupManager:Clear()
+
+	for i=1,table.getn(players) do
+		local playerinfo=db.GameFlow[string.format("PlayerInfo[%d]",i-1)]
+		local p = players[i]
+
+		playerinfo.Name=p.name
+		playerinfo.Car=p.car
+		playerinfo.CarSkin=p.carskin or 1
+		playerinfo.Type=PLAYERTYPE_LOCAL
+		playerinfo.CharType=0
+		playerinfo.Controller=i-1
+	end
+
+	-- v45: the drivers of players 3 and 4 (bots that are left out) are read by d3d9.dll itself while the cars are created
+
+	db.GameFlow.PreRace.Mode=GM_SPLITSCREEN
+	db.GameFlow.PreRace.NumPlayers = race.NumPlayers or SplitDefaultNumPlayers(race)
+	if db.GameFlow.PreRace.NumPlayers < table.getn(players) then db.GameFlow.PreRace.NumPlayers = table.getn(players) end
+	db.GameFlow.PreRace.Level=race.Level
+
+	if race.Rules then
+		db.GameFlow.PreRace.Rules = race.Rules
+	end
+	if race.DerbyType then db.GameFlow.PreRace.DerbyType = race.DerbyType end
+	if race.NumHunters then db.GameFlow.PreRace.NumHunters = race.NumHunters end
+	if race.RaceType ~= TRACKTYPE_STUNT and race.Rules ~= GR_STUNT then
+		if race.Laps then db.GameFlow.PreRace.Laps = race.Laps end
+		if race.Weather then db.GameFlow.PreRace.Weather = race.Weather end
+		if race.UpgradeLevel then db.GameFlow.PreRace.UpgradeLevel = race.UpgradeLevel end
+		if race.DamageMultiplier then db.GameFlow.PreRace.DamageMultiplier = race.DamageMultiplier end
+		if race.NitroMultiplier then db.GameFlow.PreRace.NitroMultiplier = race.NitroMultiplier end
+	end
+
+	Event:PostEvent(event(EVENT_RACE_BEGIN))
+end
+
+local function SplitChangeCar(index)
+	local title = WStringConcat(SplitLobby.players[index].name, L(" - SELECT CAR"))
+	SplitLobbyActive = false
+	SplitCall("SetLobbyInput", 2, index - 1)	-- only this player's pad drives the car selection
+	if SplitLobby.multi then
+		-- the car selection is shown on the monitor of this player
+		if SplitLobby.players[index].mon == 2 then SplitMirror(2) else SplitMirror(5) end
+	end
+	EnterCarSelection(
+		function(car, skin)
+			local cardata = db.FlatOut2.Cars:GetProperty("Car", car)
+			SplitLobby.players[index].car = car
+			SplitLobby.players[index].carskin = skin or 1
+			SplitLobby.players[index].carname = L(cardata.Name)
+			EnterMenu("menu_splitscreen_lobby")
+		end,
+		function()
+			EnterMenu("menu_splitscreen_lobby")
+		end,
+		SplitCarList(),
+		false,
+		true,
+		false,
+		false,
+		nil,
+		nil,
+		true,
+		title
+	)
+end
+
+local function SplitChangeTrack()
+	SplitLobbyActive = false
+	EnterSplitScreenRaceSelection(
+		true,
+		function(race)
+			SplitLobby.race = race
+			SplitFixCars()
+			EnterMenu("menu_splitscreen_lobby")
+		end,
+		entermenu("menu_splitscreen_lobby")
+	)
+end
+
+-- every player has a controller and a car and a track is chosen
+local function SplitIsReady()
+	if not SplitGetLevel() then return false end
+	for i=1,SplitN() do
+		local p = SplitLobby.players[i]
+		if not p.car then return false end
+		if SplitHasV40() and p.dev == nil then return false end
+	end
+	return true
+end
+
+-- the controller that pressed "+name" belongs to that player; a 2nd player on the keyboard gets the player-2 keys (KEYBOARD 2)
+local SplitMessage = nil
+local function SplitClaim(index)
+	local d = SplitCall("GetConfirmDevice")
+	local p = SplitLobby.players[index]
+	if d == nil or d < 0 then
+		SplitMessage = "CONTROLLER? PRESS AGAIN"
+		EnterMenu("menu_splitscreen_lobby")
+		return
+	end
+	if d == 0 then
+		local kb, kb2 = false, false
+		for i = 1, SplitN() do
+			if i ~= index then
+				if SplitLobby.players[i].dev == 0 then kb = true end
+				if SplitLobby.players[i].dev == 100 then kb2 = true end
+			end
+		end
+		if kb then
+			if kb2 then
+				SplitMessage = "KEYBOARD: 2 PLAYERS ALREADY"
+				EnterMenu("menu_splitscreen_lobby")
+				return
+			end
+			d = 100
+		end
+	else
+		for i = 1, SplitN() do
+			if i ~= index and SplitLobby.players[i].dev == d then
+				SplitMessage = SplitDevName(d).." IS TAKEN"
+				EnterMenu("menu_splitscreen_lobby")
+				return
+			end
+		end
+	end
+	p.dev = d
+	SplitMessage = nil
+	SplitSync()
+	SplitChangeCar(index)
+end
+
+-- "CAR: name" of a player who already has a controller: only his own controller opens it
+local function SplitOwnCar(index)
+	SplitMessage = nil
+	SplitChangeCar(index)	-- v45: anybody may open it; the car selection itself listens only to this player's pad
+end
+
+local function SplitAddPlayer()
+	local n = SplitN()
+	if n >= SPLIT_MAX_PLAYERS then return end
+	local p = SplitNewPlayer(n + 1)
+	if SplitLobby.multi then
+		if n + 1 == 3 then
+			SplitAskMonitor = true	-- multiscreen: player 3 chooses his monitor with the key 1 / 2
+			SplitCall("GetDisplayKey")	-- forget an old key press
+			EnterMenu("menu_splitscreen_lobby")
+			return
+		end
+		if SplitMonCount(1) < 2 then p.mon = 1 else p.mon = 2 end	-- player 4: the monitor with room
+	end
+	table.insert(SplitLobby.players, p)
+	SplitSync()
+	EnterMenu("menu_splitscreen_lobby")
+end
+
+-- only players 3 and 4 can be removed; when player 3 goes, player 4 becomes player 3 (he keeps his monitor and controller)
+local function SplitRemovePlayer(index)
+	if index <= SPLIT_MIN_PLAYERS or index > SplitN() then return end
+	table.remove(SplitLobby.players, index)
+	for i = index, SplitN() do
+		local p = SplitLobby.players[i]
+		if SplitNames[i + 1] == nil and p.name == L("Player "..(i + 1)) then p.name = L("Player "..i) end
+	end
+	SplitSync()
+	EnterMenu("menu_splitscreen_lobby")
+end
+
+-- v46: move a player (2..4) to the other monitor: at most 2 players per monitor, none may stay empty, player 1 stays on monitor 1
+local function SplitMoveMonitor(index)
+	local p = SplitLobby.players[index]
+	local to = 3 - (p.mon or 1)
+	if index == 1 then
+		SplitMessage = "PLAYER 1 STAYS ON MONITOR 1"
+	elseif SplitMonCount(to) >= 2 then
+		-- v47: the other monitor is full: swap places with its last player (never player 1)
+		local other = nil
+		for i = SplitN(), 2, -1 do
+			if i ~= index and SplitLobby.players[i].mon == to then other = i; break end
+		end
+		if other then
+			SplitLobby.players[other].mon = p.mon
+			p.mon = to
+			SplitMessage = nil
+			SplitSync()
+		else
+			SplitMessage = "MONITOR "..to.." IS FULL"
+		end
+	elseif SplitMonCount(p.mon) <= 1 then
+		SplitMessage = "MONITOR "..p.mon.." WOULD BE EMPTY"
+	else
+		p.mon = to
+		SplitMessage = nil
+		SplitSync()
+	end
+	EnterMenu("menu_splitscreen_lobby")
+end
+
+local function SplitClearDevices()
+	for i = 1, SplitN() do SplitLobby.players[i].dev = nil end
+	SplitSync()
+	EnterMenu("menu_splitscreen_lobby")
+end
+
+-- typing a player name (virtual keyboard); the result is picked up in menu_splitscreen_lobby.update
+local SplitNameEdit = nil
+local function SplitEditName(index)
+	SplitNameEdit = index
+	GUI:ShowVirtualKeyboard(SplitLobby.players[index].name, TRANSLATOR(TITLE_PLAYERNAME), nil, 15)
+end
+
+-- Entered from the main menu
+function EnterSplitScreen()
+	SplitTrace(110)
+	SplitLobby = { players = SplitNewPlayers(), race = nil }
+	SplitLobby.multi = SplitMulti()
+	SplitAskMonitor = false
+	SplitMessage = nil
+	SplitTrace(SplitLobby.multi and 121 or 120)
+	SplitSync()
+	EnterMenu("menu_splitscreen_lobby")
+end
+
+-- Called from main.bed when a split screen race has finished
+function SplitScreenSelectNextRace()
+	if not SplitLobby then
+		-- v42: the game reloads all scripts after a race, so the players (2..4), their controllers and monitors come back from d3d9.dll
+		SplitLobby = { players = SplitNewPlayers(), race = nil }
+		local n = SplitCall("GetLobbyState", 0)
+		if n == nil or n < SPLIT_MIN_PLAYERS or n > SPLIT_MAX_PLAYERS then n = SPLIT_MIN_PLAYERS end
+		local mask = SplitCall("GetLobbyState", 1)
+		if mask == nil or mask < 0 then mask = 2 end
+		for i = SPLIT_MIN_PLAYERS + 1, n do
+			table.insert(SplitLobby.players, SplitNewPlayer(i))
+		end
+		local m = math.floor(mask / 2)		-- monitors from the bits (player 1 is always on monitor 1)
+		for i = 2, n do
+			local bit = m - math.floor(m / 2) * 2
+			m = math.floor(m / 2)
+			if bit == 1 then SplitLobby.players[i].mon = 2 else SplitLobby.players[i].mon = 1 end
+		end
+		for i = 1, n do
+			local d = SplitCall("GetLobbyState", i + 1)
+			if d ~= nil and d >= 0 then SplitLobby.players[i].dev = d end
+		end
+		SplitTrace(150 + n)	-- v42: lobby rebuilt after a race with n players
+		for i=1,n do
+			pcall(function()
+				local info = db.GameFlow[string.format("PlayerInfo[%d]",i-1)]
+				local p = SplitLobby.players[i]
+				if info.Name and info.Name ~= L"" then
+					p.name = info.Name
+					SplitNames[i] = info.Name
+				end
+				if info.Car and info.Car >= 0 then
+					p.car = info.Car
+					p.carskin = info.CarSkin or 1
+					p.carname = L(db.FlatOut2.Cars:GetProperty("Car", p.car).Name)
+				end
+			end)
+		end
+	end
+	SplitLobby.multi = SplitMulti()
+	SplitAskMonitor = false
+	-- keep the players, their controllers and the track, so the same race can be started again at once
+	if not SplitLobby.race then
+		SplitLobby.race = SplitLastRace or { Level = db.GameFlow.PreRace.Level }
+	end
+	SplitSync()
+	EnterMenu("menu_splitscreen_lobby")
+end
+
+--// ---------------------------------------------------------------------------------------------------------------------------------
+--// Split screen lobby menu
+--// ---------------------------------------------------------------------------------------------------------------------------------
+
+menu_splitscreen_lobby = CreateMenuFromTemplate("template_basic")
+
+menu_splitscreen_lobby.options.title = TRANSLATOR(ICON_MULTIPLAYER_SPLITSCREEN)
+
+menu_splitscreen_lobby.back = function()
+	if SplitAskMonitor then		-- "back" while the monitor of player 3 is asked = cancel
+		SplitAskMonitor = false
+		EnterMenu("menu_splitscreen_lobby")
+		return
+	end
+	SplitLobbyActive = false
+	SplitMirror(0)
+	SplitLeaveInput()
+	if SplitHasV40() then
+		SplitCall("SetPlayers", 2, 1)
+		for i = 1, SPLIT_MAX_PLAYERS do SplitCall("SetClaim", i - 1, -1) end
+	end
+	SplitLobby = nil
+	EnterMenu("menu_mainmenu")
+end
+
+function menu_splitscreen_lobby.create(self)
+	self.parent:create(self)
+	SplitTrace(130)
+
+	self:addResource("cup_next_race_elements.tga", cup_next_race_elements, cup_next_race_elements_size)
+	self:addResource("xbox_controller.tga", xbox_controller, xbox_controller_size)
+	self:addResource("garage_elements_2.tga", garage_elements_2, garage_elements_2_size)
+	self:addResource("flags.tga", flags, flags_size)
+	self:addResource("garage_elements1.tga", garage_elements1, garage_elements1_size)
+
+	self:loadResources()
+
+	local players = SplitLobby.players
+	local v40 = SplitHasV40()
+
+	self.items = {}
+	if SplitAskMonitor then		-- waiting for the key 1 / 2: only "cancel"
+		table.insert(self.items, MENUITEM(L("CANCEL"), function() SplitAskMonitor = false; EnterMenu("menu_splitscreen_lobby") end, ICON(self, "icon_change_car")))
+		return
+	end
+
+	if SplitIsReady() then
+		table.insert(self.items, MENUITEM(ICON_MULTIPLAYER_STARTRACE, function() SplitStartRace() end, ICON(self, "icon_go_race")))
+	end
+	table.insert(self.items, MENUITEM(MULTIPLAYER_ICON_CHANGETRACK, function() SplitChangeTrack() end, ICON(self, "icon_change_track")))
+
+	-- one button per player: "+name" until he has a controller, then "CAR: name"
+	for i = 1, table.getn(players) do
+		local index = i
+		local p = players[i]
+		if v40 and p.dev == nil then
+			table.insert(self.items, MENUITEM(WStringConcat(L("+"), p.name), function() SplitClaim(index) end, ICON(self, "icon_change_car")))
+		elseif v40 then
+			table.insert(self.items, MENUITEM(WStringConcat(L("CAR: "), p.name), function() SplitOwnCar(index) end, ICON(self, "icon_change_car")))
+		else
+			local title = WStringConcat(GetPhrase(TRANSLATOR(ICON_MULTIPLAYER_CHANGECAR)), L(" "..i))
+			table.insert(self.items, MENUITEM(title, function() SplitChangeCar(index) end, ICON(self, "icon_change_car")))
+		end
+	end
+
+	if v40 and table.getn(players) < SPLIT_MAX_PLAYERS then
+		table.insert(self.items, MENUITEM(L("ADD PLAYER "..(table.getn(players) + 1)), function() SplitAddPlayer() end, ICON(self, "icon_change_car")))
+	end
+	for i = SPLIT_MIN_PLAYERS + 1, table.getn(players) do
+		local index = i
+		table.insert(self.items, MENUITEM(WStringConcat(L("REMOVE "), players[i].name), function() SplitRemovePlayer(index) end, ICON(self, "icon_change_car")))
+	end
+	-- v46: multiscreen, 3-4 players: move a player to the other monitor
+	if SplitLobby.multi and v40 and table.getn(players) >= 3 then
+		for i = 2, table.getn(players) do
+			local index = i
+			local to = 3 - (players[i].mon or 1)
+			table.insert(self.items, MENUITEM(WStringConcat(players[i].name, L(" TO MONITOR "..to)), function() SplitMoveMonitor(index) end, ICON(self, "icon_change_track")))
+		end
+	end
+
+	for i = 1, table.getn(players) do
+		local index = i
+		local title = WStringConcat(GetPhrase(TRANSLATOR(TITLE_PLAYERNAME)), L(" "..i))
+		table.insert(self.items, MENUITEM(title, function() SplitEditName(index) end, ICON(self, "icon_change_car")))
+	end
+
+	if v40 then
+		table.insert(self.items, MENUITEM(L("RESET CONTROLLERS"), function() SplitClearDevices() end, ICON(self, "icon_change_car")))
+	end
+end
+
+function menu_splitscreen_lobby.init(self)
+	self.parent:init(self)
+
+	GUI:SetBackgroundVideo("data/video/bg_main")
+
+	local players = SplitLobby.players
+	local level = SplitGetLevel()
+
+	-- header: game type + track name (same frames as the single player menu)
+	Frame{Position=POS(284,72+12),Size=SIZE(58,32)}:AttachResource(self:getResource("upshop_top_n_bottom_infotxt_bar_ang"))
+	Frame{Position=POS(342,72+12),Size=SIZE(298,32)}:AttachResource(self:getResource("upshop_top_n_bottom_infotxt_bar"))
+
+	local trackname = StaticText{Name="splittrackname",Position=POS(441,79+12),Align=FONTF_CENTER,Font=fontlarge(),Color=GetPaletteColor(33)}
+	if level then
+		local tag = SplitLobby.race and SplitLobby.race.ModeTag
+		if tag then
+			trackname:SetTitle(L(level.Name.." - "..tag))
+		else
+			trackname:SetTitle(L(level.Name))
+		end
+	else
+		trackname:SetTitle(TRANSLATOR(MULTIPLAYER_LOBBY_NOTSELECTED))
+	end
+
+	-- player rows: name, controller (and monitor in multiscreen), car
+	local top = 140
+	local rowheight = 18
+	local rowpad = 2
+
+	for i = 1, table.getn(players) do
+		local y = top + (i - 1) * (rowheight + rowpad)
+		local p = players[i]
+
+		local rowbg = Frame{ Name="rowbg_row"..i, Position=POS(284, y), Size=SIZE(356, rowheight), DrawBackgroundColor=TRUE, Layer=1 }
+		rowbg:SetColor({0,0,0,0.5*MAX_VERTEXCOLOR_A}, false)
+
+		local name = StaticText{ Name="playername_row"..i, Position=POS(292, y), Size=SIZE(80, rowheight), Font=fontmedium(), Layer=2 }
+		name:SetColor(GetPaletteColor(34), false)
+		name:SetTitle(p.name)
+
+		local devtext = SplitDevName(p.dev)
+		if SplitLobby.multi and p.mon then devtext = devtext.."  MON "..p.mon end
+		local dev = StaticText{ Name="dev_row"..i, Position=POS(390, y), Size=SIZE(80, rowheight), Font=fontmedium(), Layer=2 }
+		dev:SetColor(GetPaletteColor(33), false)
+		dev:SetTitle(L(devtext))
+
+		local car = StaticText{ Name="car_row"..i, Position=POS(560, y), Size=SIZE(10, rowheight), Font=fontmedium(), Align=FONTF_CENTER, Layer=2 }
+		car:SetColor(GetPaletteColor(34), false)
+		car:SetTitle(p.carname or TRANSLATOR(MULTIPLAYER_LOBBY_NOTSELECTED))
+	end
+
+	local hy = top + table.getn(players) * (rowheight + rowpad) + 10
+	local function hint(n, text)
+		local h = StaticText{Name="splithint"..n,Position=POS(292,hy + (n - 1) * 20),Size=SIZE(340,18),Font=fontmedium(),Layer=2}
+		h:SetColor(GetPaletteColor(33), false)
+		h:SetTitle(L(text))
+	end
+	if SplitAskMonitor then
+		hint(1, "PLAYER 3: WHICH MONITOR?")
+		hint(2, "PRESS 1 OR 2 ON THE KEYBOARD")
+		hint(3, "1: MONITOR 1 WITH PLAYER 1")
+		hint(4, "2: MONITOR 2 WITH PLAYER 2")
+	elseif SplitHasV40() then
+		hint(1, "PRESS YOUR +NAME WITH")
+		hint(2, "YOUR CONTROLLER (ENTER / A)")
+		if SplitMessage then hint(3, SplitMessage) end
+	end
+
+	SplitTrace(131)
+	SplitLobbyActive = true
+	if SplitAskMonitor then SplitTrace(140) end	-- v41: waiting for the key 1 / 2
+	SplitCall("SetLobbyInput", 1, 0)	-- every pad (also pads 3 and 4) can press its +name
+	if SplitLobby.multi then SplitMirror(5) end	-- the lobby on both monitors
+
+	GUI:SetHelpButtons(BUTTON_OK,TRANSLATOR(UI_SELECT),BUTTON_BACK,TRANSLATOR(UI_BACK))
+end
+
+function menu_splitscreen_lobby.update(self,time)
+	self.parent:update(self,time)
+
+	-- multiscreen: the monitor of player 3 (key 1 / 2)
+	if SplitAskMonitor and SplitLobby then
+		local k = SplitCall("GetDisplayKey")
+		if k == 1 or k == 2 then
+			SplitTrace(140 + k)	-- v41: key 1 / 2 seen
+			SplitAskMonitor = false
+			local p = SplitNewPlayer(3)
+			p.mon = k
+			if SplitN() < 3 then table.insert(SplitLobby.players, p) end
+			SplitSync()
+			EnterMenu("menu_splitscreen_lobby")
+			return
+		end
+	end
+
+	if SplitNameEdit then
+		local r = GUI:GetVirtualKeyboardResult()
+		if r and r ~= L"" then
+			local i = SplitNameEdit
+			SplitNameEdit = nil
+			SplitLobby.players[i].name = r
+			SplitNames[i] = r
+			EnterMenu("menu_splitscreen_lobby")	-- the "+name" buttons show the new name
+		end
+	end
+end
+
+function menu_splitscreen_lobby.deinit(self)
+	SplitLobbyActive = false
+	SplitNameEdit = nil
+	self.parent:deinit(self)
+end

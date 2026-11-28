@@ -1,0 +1,95 @@
+
+--// =================================================================================================================================
+--// UC split screen patch (added at the end of this script by d3d9.dll while the game loads it; nothing above was changed).
+--// The "split screen" item is put into the main menu after the original menu was built: right before "party mode"
+--// (found by its title or icon, not by its position), else before "options", else before "quit", else at the end.
+--// =================================================================================================================================
+do
+	local function sstrace(n) if Input and Input.SetMenuMirror then pcall(function() Input.SetMenuMirror(n) end) end end
+
+	--// with two or more monitors ask how to show the two players (multiscreen = each player on his own monitor)
+	local function SplitScreenAsk()
+		local canms = Input and Input.SetMultiScreen and Input.GetMonitorCount
+		if canms then pcall(function() Input.SetMultiScreen(0) end) end
+		local n = 1
+		if canms then
+			local ok, v = pcall(function() return Input.GetMonitorCount() end)
+			if ok and v then n = v end
+		end
+		if n < 2 then
+			SPLIT_MULTI = false
+			EnterSplitScreen()
+			return
+		end
+		local answer = function(value)
+			SPLIT_MULTI = (value == TRUE)
+			if value == TRUE then
+				pcall(function() Input.SetMultiScreen(1) end)
+			end
+			GUI:ShowMenuButtons()
+			EnterSplitScreen()
+		end
+		GUI:HideMenuButtons()
+		MessageBox(L("Two monitors found. YES: each player on his own monitor. NO: split one screen."),MESSAGEBOX_YESNO,answer)
+	end
+
+	local function find_item(self, title, icon)
+		local res
+		if icon then
+			local ok, r = pcall(function() return self:getResource(icon) end)
+			if ok then res = r end
+		end
+		for i = 1, table.getn(self.items) do
+			local v = self.items[i]
+			if type(v) == "table" and ((title and v[1] == title) or (res and v[3] == res)) then return i end
+		end
+		return nil
+	end
+
+	local logged
+	local ok = pcall(function()
+		local orig = menu_mainmenu.create
+		if not orig then error("no menu_mainmenu.create") end
+		menu_mainmenu.create = function(self)
+			orig(self)
+			local ok2, how = pcall(function()
+				local item = MENUITEM(TRANSLATOR(ICON_MULTIPLAYER_SPLITSCREEN), function() SplitScreenAsk() end, ICON(self,"icon_party_mode"))
+				local pos, how = find_item(self, TRANSLATOR(ICON_MAIN_PARTYMODE), "icon_party_mode"), 1
+				if not pos then pos, how = find_item(self, TRANSLATOR(ICON_MAIN_OPTIONS), "icon_options"), 2 end
+				if not pos then pos, how = find_item(self, TRANSLATOR(ICON_MAIN_QUITGAME), "icon_pc_quit_game"), 3 end
+				if pos then
+					table.insert(self.items, pos, item)
+				else
+					table.insert(self.items, item)
+					how = 4
+				end
+				return how
+			end)
+			if not logged then
+				logged = true
+				sstrace(ok2 and (210 + how) or 912)    --// 211 before party, 212 before options, 213 before quit, 214 at the end
+			end
+		end
+	end)
+	sstrace(ok and 202 or 902)
+	--// v32: network game. d3d9.dll takes all its hooks out while the network game is open (Input.SetMenuMirror(200)) and puts them back
+	--// when the main menu is entered again (201). The wrappers of this patch stay quiet meanwhile (UCSS_NET). Older d3d9.dll: 200/201 are only traced.
+	pcall(function()
+		local oEnter = EnterMenu
+		if not oEnter then error("no EnterMenu") end
+		EnterMenu = function(menuname)
+			if menuname == "menu_xboxlive" then UCSS_NET = true; sstrace(200) end
+			return oEnter(menuname)
+		end
+	end)
+	pcall(function()
+		local oinit = menu_mainmenu.init
+		if not oinit then error("no menu_mainmenu.init") end
+		menu_mainmenu.init = function(self)
+			local r = oinit(self)
+			UCSS_NET = false
+			sstrace(201)
+			return r
+		end
+	end)
+end
