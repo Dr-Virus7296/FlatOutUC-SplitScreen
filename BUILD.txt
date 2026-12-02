@@ -1,0 +1,7 @@
+How to build (Linux; python3, gcc with -m32, as, ld, objcopy, nm; no Windows tools, no exe files):
+  cd source && python3 build_dll.py d3d9.dll        -> source/out/d3d9.dll   (DIAG=1 / NAMEDIAG=1: diagnostic builds)
+  python3 tools/build_patch.py                       -> data/splitscreen/splitscreen.patch (from tools/append/*.bed)
+Checks without the game:
+  ORIG=<folder with the original scripts> sh source/tests/run_tests.sh
+  (v61 hook stub as a 32-bit program + Lua syntax of lobby.bed and of the original scripts with the appended blocks)
+What is what: README.md, DOCUMENTATION_EN.md / DOCUMENTATION_RU.md (v61 at the end), HISTORY_RU.md (work log).

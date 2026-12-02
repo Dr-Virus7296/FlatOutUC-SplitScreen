@@ -149,7 +149,7 @@ STD int DllMain(void *inst, u32 reason, void *reserved) {
     if (reason == 1) {
         init_proxy();
         apply_patches();
-        ms_log("d3d9.dll v60 loaded, patches applied", 24);
+        ms_log("d3d9.dll v63 loaded, patches applied", 24);
     } else if (reason == 0) ms_restore();
     return 1;
 }

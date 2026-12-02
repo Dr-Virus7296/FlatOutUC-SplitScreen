@@ -72,6 +72,8 @@ extern volatile int g_ms_mode;
 void ms_set(int v);
 void ms_log(const char *t, int v);
 static int g_lmode; static void cf_tick(void); static void q_idle_tick(void); static void lmode_key(void); static void dspbyp_key(void); static void dbg_keys_tick(void); static void q_compose(int inscene); static int g_q_act, g_q_done;
+/* v63: g_q_hudless = the last race frame drew no player HUD (pause menu, results screen, ...), see diag_mark(3) */
+static int g_q_hudless, g_q_early;
 static STD int h_Present(u32 d, u32 a, u32 b, u32 c, u32 e) {
     int r;
     draws_flush();
@@ -87,7 +89,12 @@ static STD int h_Present(u32 d, u32 a, u32 b, u32 c, u32 e) {
     if (GetAsyncKeyState(0x7B) & 1) { ms_log("F12 pressed", 0); ms_set(g_ms_mode ^ 1); }
     dbg_keys_tick();
     cf_tick();
-    if (g_q_act && !g_q_done) q_compose(0);
+    if (g_q_act && !g_q_done) {
+        /* v63: no player HUD in this frame (pause menu, results): the pictures are put together only now, on top of the menu that is
+         * already drawn. From the next frame on they are put together right after the scene, before the menu (diag_mark(3)). */
+        if (!g_q_hudless) { g_q_hudless = 1; ms_log("one screen 3-4 players: no HUD this frame (menu?), pictures put together before the menu from now on", 0); }
+        q_compose(0);
+    }
     q_idle_tick();
     ms_present();
     if (g_ms_skip) { ms_idle(); return 0; }
@@ -229,6 +236,20 @@ volatile int g_ms_lobby;                /* set only by Lua Input.SetMenuMirror(1
 static int g_ms_fseen;                  /* a scene pass (race frame) happened since the last Present */
 static int g_ms_vis;          /* active in this frame, 2nd window visible */
 static u32 g_ms_pid[4], g_ms_sys[2], g_ms_w, g_ms_h, g_ms_fmt, g_ms_cur, g_ms_have;
+/* v62: one screen, 3 players: ThreeWide=1 (default) = player 1 gets the whole top half (wide, like split screen for two), players 2 and 3
+ * the two bottom quarters; 0 = four quarters with the 4th black, as in v40-v61. g_q_w3 = this frame uses the wide layout. */
+static int g_q_wide = -1, g_q_w3;
+/* v62: rectangle (x, y, w, h in back buffer pixels) of view k on one screen with 3-4 players: quarters, or with the wide 3-player
+ * layout view 0 = top half, view 1 = bottom left, view 2 = bottom right */
+static void q_cell(int k, int *r) {
+    int W = (int)g_ms_w, H = (int)g_ms_h, hw = W / 2, hh = H / 2;
+    if (g_q_w3) {
+        if (k <= 0) { r[0] = 0; r[1] = 0; r[2] = W; r[3] = hh; }
+        else { r[0] = k == 1 ? 0 : hw; r[1] = hh; r[2] = k == 1 ? hw : W - hw; r[3] = H - hh; }
+        return;
+    }
+    r[0] = (k & 1) * hw; r[1] = (k >> 1) * hh; r[2] = (k & 1) ? W - hw : hw; r[3] = (k >> 1) ? H - hh : hh;
+}
 /* v40: up to 4 players. g_np = players of the split screen race (Lua Input.SetPlayers), g_p3mon = monitor of player 3 in multiscreen (1/2),
  * player 4 is on the other monitor. Per view k (0..3 = P1..P4): g_ms_tgt[k] = where the view is drawn: 0 back buffer (monitor 1),
  * 1 g_ms_rt2 (monitor 2), 2..4 g_q_rt[0..2] (one screen, 3-4 players: own full-size target, later scaled into its quarter);
@@ -420,13 +441,20 @@ static void ms_frame_begin(void) {
         if (q_res()) { want = 1; quad = 1; }
         else { static int fl; if (!fl++) mslog("4-way split: resources failed, only player 1 is drawn", 0); }
     }
-    g_q_act = quad; g_q_done = 0; g_q_bits = 0;
+    g_q_act = quad; g_q_done = 0; g_q_bits = 0; g_q_early = 0;
+    if (quad && g_q_wide < 0) { g_q_wide = GetPrivateProfileIntA("multiscreen", "ThreeWide", 1, ".\\multiscreen.ini") ? 1 : 0; mslog("ThreeWide", g_q_wide); }
+    g_q_w3 = quad && n == 3 && g_q_wide > 0;
     if (want) {
         for (k = 0; k < 4; k++) { g_ms_tgt[k] = 0; g_ms_half[k] = 0; g_ms_shud[k] = 0; g_ms_pid[k] = 0; }
         if (quad) {
             if (g_q_shud < 0) { g_q_shud = GetPrivateProfileIntA("multiscreen", "QuarterSplitHud", 1, ".\\multiscreen.ini") ? 1 : 0; mslog("QuarterSplitHud", g_q_shud); }
             for (k = 0; k < n; k++) { u32 *e = (u32 *)(lay + 0x40 + 0x18 * k); e[0] = 0; e[1] = 0; e[2] = g_ms_w; e[3] = g_ms_h; g_ms_tgt[k] = k ? k + 1 : 0; g_ms_pid[k] = e[4]; g_ms_shud[k] = g_q_shud; }
-            { static int lg; if (!lg++) { mslog("one screen, players in quarters", n); mslog("  split HUD in the quarters", g_q_shud); } }
+            if (g_q_w3) {   /* v62: player 1 is drawn straight into the top half of the back buffer, as the upper player of a split screen for two
+                             * (doubled camera aspect, split screen HUD); players 2 and 3 stay whole pictures that q_compose puts below */
+                u32 *e = (u32 *)(lay + 0x40);
+                e[3] = g_ms_h / 2; g_ms_half[0] = 1; g_ms_shud[0] = 0;
+            }
+            { static int lg = -1; if (lg != n * 2 + g_q_w3) { lg = n * 2 + g_q_w3; mslog(g_q_w3 ? "one screen, 3 players: player 1 wide on top, players 2 and 3 below" : "one screen, players in quarters", n); mslog("  split HUD in the quarters", g_q_shud); } }
         } else if (n >= 3 || g_monmask != 2) {
             int mon[4], cnt[3] = {0, 0, 0}, pos[4];
             for (k = 0; k < 4; k++) mon[k] = k && ((g_monmask >> k) & 1) ? 2 : 1;
@@ -551,7 +579,8 @@ int *fade_rect(int *r, int k) {
     if (g_q_act) {
         int W = (int)g_ms_w, H = (int)g_ms_h, hw = W / 2, hh = H / 2;
         if (!g_q_done) return r;
-        g_fade_r[0] = (k & 1) * hw; g_fade_r[1] = (k >> 1) * hh; g_fade_r[2] = (k & 1) ? W - hw : hw; g_fade_r[3] = (k >> 1) ? H - hh : hh;
+        (void)W; (void)H; (void)hw; (void)hh;
+        q_cell(k, g_fade_r);
         { static int lg; if (lg++ < 2) mslog("reset fade put into the quarter of view", k + 1); }
         return g_fade_r;
     }
@@ -606,6 +635,22 @@ int split_dsp_mode(void) {
     mslog(g_sdsp ? "engine DSPs: only entry 2 attached (old)" : "engine DSPs: none attached in split screen", g_sdsp);
     return g_sdsp;
 }
+/* ---- v61: frag derby (deathmatch derby) in split screen / multiscreen with the rules of the network game. Called by the FNET hooks in
+ * payload.s at the 8 places where the game picks the network or the single player rules with "game mode == 5". Returns 1 when the
+ * race is a split screen frag derby (ctx+0x4B0 mode 9, ctx+0x514 rules 3 = derby, ctx+0x51C derby type 3 = frag) and
+ * FragDerbyOnline=1 (default) in multiscreen.ini; the hook then takes the branch of the network game. Every site is logged once,
+ * site 6 (score manager set up, once per race) also logs the time limit in minutes (PreRace.Laps = ctx+0x4D4). ---- */
+static int g_fn_on = -1;
+static u32 g_fn_logged;
+int fragnet_on(int site) {
+    u32 ctx = *(u32 *)0x9298FAC;
+    if (!ctx || *(int *)(ctx + 0x4B0) != 9 || *(int *)(ctx + 0x514) != 3 || *(int *)(ctx + 0x51C) != 3) return 0;
+    if (g_fn_on < 0) { g_fn_on = GetPrivateProfileIntA("multiscreen", "FragDerbyOnline", 1, ".\\multiscreen.ini"); mslog("FragDerbyOnline", g_fn_on); }
+    if (!g_fn_on) return 0;
+    if (site == 6) mslog("frag derby with network rules: time limit, minutes", *(int *)(ctx + 0x4D4));
+    else if (site > 0 && site < 32 && !(g_fn_logged & (1u << site))) { g_fn_logged |= 1u << site; mslog("frag derby with network rules: site", site); }
+    return 1;
+}
 static int g_eg_on = -1;
 static const char g_eg_names[4][8] = {"PLR_ENG", "PLR_EN2", "PLR_EN3", "PLR_EN4"};
 u32 eng_group_name(void) {
@@ -623,8 +668,12 @@ int hfx_emit(float *pos) {
     if (!g_hfx_on || !g_ms_act || k < 0 || k > 3 || !pos) return 1;
     if (g_q_act) {
         if (!(vw > 0.0f) || !(vh > 0.0f)) return 1;
-        pos[0] = pos[0] * 0.5f + (float)(k & 1) * vw * 0.5f;
-        pos[1] = pos[1] * 0.5f + (float)(k >> 1) * vh * 0.5f;
+        int c[4];
+        if (g_q_w3 && k == 0) return 1;      /* v62: the wide player 1 has his HUD laid out in his own half already */
+        if (!g_ms_w || !g_ms_h) return 1;
+        q_cell(k, c);
+        pos[0] = pos[0] * ((float)c[2] / (float)g_ms_w) + vw * ((float)c[0] / (float)g_ms_w);
+        pos[1] = pos[1] * ((float)c[3] / (float)g_ms_h) + vh * ((float)c[1] / (float)g_ms_h);
         { static int lg; if (lg++ < 2) mslog("HUD particles moved into the quarter of view", k + 1); }
         return 1;
     }
@@ -637,10 +686,15 @@ void ms_panel_end(u32 pid)   {
     if (!g_ms_act) return;
     if (ms_idx(pid)) ms_rt(g_ms_bbp);
     /* one screen, 3-4 players: when every player's HUD is drawn, put the pictures into their quarters (before menus / countdown are drawn on top) */
-    if (g_q_act && !g_q_done && (k = ms_vidx(pid)) >= 0) {
+    if (g_q_act && (k = ms_vidx(pid)) >= 0) {
         u32 lay = *(u32 *)0x715E68; int n = lay ? *(int *)(lay + 0x3C) : 0;
         g_q_bits |= 1 << k;
-        if (n >= 3 && g_q_bits == (1 << n) - 1) q_compose(1);
+        if (n >= 3 && g_q_bits == (1 << n) - 1) {
+            if (g_q_early) {   /* v63: the HUDs are back (menu closed; pictures were already put together after the scene in this frame):
+                                * from the next frame on they are put together after the HUDs again */
+                g_q_hudless = 0; g_q_early = 0; mslog("one screen 3-4 players: HUDs drawn again, pictures put together after the HUDs", 0);
+            } else if (!g_q_done) q_compose(1);
+        }
     }
 }
 /* the HUD of this player is drawn as in split screen: his view is half of a monitor, or (v50) a quarter of one screen; 0 for a whole monitor.
@@ -1418,7 +1472,7 @@ static void q_compose(int inscene) {
     else ((STD int (*)(u32))(*(u32 **)g_q_sb)[4])(g_q_sb);          /* Capture */
     DV(38, STD int (*)(u32, u32, u32 *))(g_dev, 0, &cur);
     DV(65, STD int (*)(u32, u32, u32))(g_dev, 0, 0);
-    DV(34, STD int (*)(u32, u32, const u32 *, u32, const u32 *, u32))(g_dev, g_ms_bbp, 0, g_q_ts, 0, 0);   /* player 1's picture */
+    if (!g_q_w3) DV(34, STD int (*)(u32, u32, const u32 *, u32, const u32 *, u32))(g_dev, g_ms_bbp, 0, g_q_ts, 0, 0);   /* player 1's picture (v62: already in the top half when wide) */
     ms_rt(g_ms_bbp);
     vp[0] = 0; vp[1] = 0; vp[2] = (u32)W; vp[3] = (u32)H; vp[4] = 0; vp[5] = 0x3f800000;
     DV(47, STD int (*)(u32, const u32 *))(g_dev, vp);
@@ -1434,16 +1488,18 @@ static void q_compose(int inscene) {
     DV(69, STD int (*)(u32, u32, u32, u32))(g_dev, 0, 1, 3); DV(69, STD int (*)(u32, u32, u32, u32))(g_dev, 0, 2, 3);
     DV(69, STD int (*)(u32, u32, u32, u32))(g_dev, 0, 5, 2); DV(69, STD int (*)(u32, u32, u32, u32))(g_dev, 0, 6, 2); DV(69, STD int (*)(u32, u32, u32, u32))(g_dev, 0, 7, 0);
     DV(69, STD int (*)(u32, u32, u32, u32))(g_dev, 0, 11, 0);
-    for (k = 0; k < n; k++) {
+    for (k = g_q_w3 ? 1 : 0; k < n; k++) {
+        int c[4];
         if (k) {
             DV(65, STD int (*)(u32, u32, u32))(g_dev, 0, 0);
             DV(34, STD int (*)(u32, u32, const u32 *, u32, const u32 *, u32))(g_dev, g_q_rt[k - 1], 0, g_q_ts, 0, 0);
         }
         DV(65, STD int (*)(u32, u32, u32))(g_dev, 0, g_q_tex);
-        q_quad((k & 1) * hw, (k >> 1) * hh, (k & 1) ? W - hw : hw, (k >> 1) ? H - hh : hh);
+        q_cell(k, c);
+        q_quad(c[0], c[1], c[2], c[3]);
     }
     DV(65, STD int (*)(u32, u32, u32))(g_dev, 0, 0);
-    if (n == 3) { int r[4]; r[0] = hw; r[1] = hh; r[2] = W; r[3] = H; DV(43, STD int (*)(u32, u32, const int *, u32, u32, u32, u32))(g_dev, 1, r, 1 /* TARGET */, 0xFF000000, 0x3f800000, 0); }
+    if (n == 3 && !g_q_w3) { int r[4]; r[0] = hw; r[1] = hh; r[2] = W; r[3] = H; DV(43, STD int (*)(u32, u32, const int *, u32, u32, u32, u32))(g_dev, 1, r, 1 /* TARGET */, 0xFF000000, 0x3f800000, 0); }
     if (g_q_sb) ((STD int (*)(u32))(*(u32 **)g_q_sb)[5])(g_q_sb);     /* Apply */
     if (cur) { ms_rt(cur); REL(cur); }
     if (!inscene) DV(42, STD int (*)(u32))(g_dev);
@@ -1611,6 +1667,9 @@ void diag_mark(int n) {
         u32 vp[6]; vp[0] = 0; vp[1] = 0; vp[2] = g_bbw; vp[3] = g_bbh; vp[4] = 0; vp[5] = 0x3f800000;
         ((STD int (*)(u32, const u32 *))g_dev_orig[47])(g_dev, vp);
     }
+    /* v63: one screen, 3-4 players, and the last frame had no player HUD (pause menu, results screen): put the pictures together right
+     * after the scene, so the menu drawn afterwards lies on top of all of them (before: only over player 1's part, players 2 / 3 covered it) */
+    if (n == 3 && g_q_act && !g_q_done && g_q_hudless) { g_q_early = 1; q_compose(1); }
     if (n == 3 || !lay || lay[0x3c / 4] < 2 || lay[0x3c / 4] > 4) g_pass = 0;    /* v39: 2..4 views (was: exactly 2) */
     else { const u32 *e = lay + 0x40 / 4; g_prx = e[0]; g_pry = e[1]; g_prw = e[2]; g_prh = e[3]; g_pass = n; }
     g_rt_bb = 0;

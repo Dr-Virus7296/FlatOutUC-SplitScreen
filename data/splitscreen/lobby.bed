@@ -1,5 +1,5 @@
 --///////////////////////////////////////////////////////////////////////////
---// Split screen support for FlatOut: Ultimate Carnage (PC)  -  lobby, v40
+--// Split screen support for FlatOut: Ultimate Carnage (PC)  -  lobby, v40 (v61: frag derby minutes, game mode kept after a race)
 --///////////////////////////////////////////////////////////////////////////
 --// Flow:   Main menu -> SPLIT SCREEN -> split screen lobby (2..4 players)
 --//         In the lobby every player presses his own "+<name>" button with HIS controller (Enter on the keyboard, A on a pad):
@@ -227,6 +227,13 @@ local function SplitStartRace()
 		db.GameFlow.PreRace.Rules = race.Rules
 	end
 	if race.DerbyType then db.GameFlow.PreRace.DerbyType = race.DerbyType end
+	-- v61: frag derby: PreRace.Laps = minutes of the round (d3d9.dll: network rules, time limit = minutes * 60000 ms)
+	if race.Rules == GR_DERBY and race.DerbyType ~= nil and race.DerbyType == DERBY_FRAG then
+		local m = race.Minutes or SPLIT_FRAG_MIN
+		if type(m) ~= "number" or m < 1 or m > 15 then m = 5 end
+		race.Minutes = m
+		race.Laps = m
+	end
 	if race.NumHunters then db.GameFlow.PreRace.NumHunters = race.NumHunters end
 	if race.RaceType ~= TRACKTYPE_STUNT and race.Rules ~= GR_STUNT then
 		if race.Laps then db.GameFlow.PreRace.Laps = race.Laps end
@@ -426,6 +433,42 @@ function EnterSplitScreen()
 	EnterMenu("menu_splitscreen_lobby")
 end
 
+-- v61: the race that has just been driven, read back from PreRace (the game reloads all scripts after a race, so SplitLastRace is
+-- gone). Before v61 only the track came back: after a derby the game mode was lost (a frag derby became a wrecking derby on the
+-- next START RACE) and so was the number of bots. Now: derby type (wrecking / frag) with its minutes, pong, and the number of cars.
+function SplitRaceFromPreRace()
+	local race = { Level = db.GameFlow.PreRace.Level }
+	pcall(function()
+		local pr = db.GameFlow.PreRace
+		local rules = pr.Rules
+		if rules == GR_DERBY then
+			local dt = pr.DerbyType
+			race.Rules = GR_DERBY
+			race.RaceType = TRACKTYPE_DERBY
+			if dt == DERBY_FRAG then
+				race.DerbyType = DERBY_FRAG
+				race.ModeTag = "DEATHMATCH"
+				local m = pr.Laps
+				if type(m) == "number" and m >= 1 and m <= 15 then
+					race.Laps = m
+					race.Minutes = m
+					SPLIT_FRAG_MIN = m
+				end
+			elseif dt == DERBY_WRECKING then
+				race.DerbyType = DERBY_WRECKING
+				race.ModeTag = "WRECKING"
+			end
+		elseif GR_PONGRACE and rules == GR_PONGRACE then
+			race.Rules = GR_PONGRACE
+			race.ModeTag = "PONG"
+		end
+		local np = pr.NumPlayers
+		if type(np) == "number" and np >= SPLIT_MIN_PLAYERS and np <= 12 then race.NumPlayers = np end
+	end)
+	SplitTrace(race.Minutes and 192 or (race.Rules and 193 or 191))	-- v61: 191 track only, 192 frag derby with minutes, 193 other derby / pong
+	return race
+end
+
 -- Called from main.bed when a split screen race has finished
 function SplitScreenSelectNextRace()
 	if not SplitLobby then
@@ -469,7 +512,7 @@ function SplitScreenSelectNextRace()
 	SplitAskMonitor = false
 	-- keep the players, their controllers and the track, so the same race can be started again at once
 	if not SplitLobby.race then
-		SplitLobby.race = SplitLastRace or { Level = db.GameFlow.PreRace.Level }
+		SplitLobby.race = SplitLastRace or SplitRaceFromPreRace()
 	end
 	SplitSync()
 	EnterMenu("menu_splitscreen_lobby")
@@ -582,6 +625,7 @@ function menu_splitscreen_lobby.init(self)
 	local trackname = StaticText{Name="splittrackname",Position=POS(441,79+12),Align=FONTF_CENTER,Font=fontlarge(),Color=GetPaletteColor(33)}
 	if level then
 		local tag = SplitLobby.race and SplitLobby.race.ModeTag
+		if tag and SplitLobby.race.Minutes then tag = tag.." "..SplitLobby.race.Minutes.." MIN" end	-- v61: frag derby time limit
 		if tag then
 			trackname:SetTitle(L(level.Name.." - "..tag))
 		else

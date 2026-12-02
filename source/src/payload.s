@@ -1508,3 +1508,51 @@ s_eng:
     mov  edi,eax
     jmp  dword ptr [x_41ad0b]
 x_41ad0b: .long 0x41ad0b
+
+# ======== v61: frag derby (deathmatch derby) in split screen / multiscreen with the rules of the network game ========
+# The game decides "network rules or single player rules" for the frag derby with "cmp [ctx+0x4B0],5" (game mode 5 = online).
+# At these 8 places the original 7-byte compare is replaced by a jump to FNET: the compare is done as before; when it is not mode 5,
+# fragnet_on(site) (diag.c) says whether this is a split screen frag derby (mode 9, rules 3, derby type 3, FragDerbyOnline=1 in
+# multiscreen.ini). Then ZF is set as if the mode were 5, so the following je / jne takes the branch of the network game.
+# Only branches that do not touch any network object were chosen (checked in the disassembly):
+#   1 0x48F117 (edx)  wrecked: no life is taken away, the player is never eliminated        (je)
+#   2 0x48F245 (eax)  reset / suicide: no score penalty (FragScore_ResetCost)               (je)
+#   3 0x48F41C (edx)  no extra lives (SinglePlayer_ExtraLifeA/B/C)                          (je)
+#   4 0x4904D4 (eax)  no "all humans out of lives" end of the race                          (je)
+#   5 0x490B75 (eax)  time limit at the race (re)start = Laps * 60000 ms                     (jne)
+#   6 0x490C29 (ecx)  time limit when the score manager is set up = Laps * 60000 ms          (jne, a mov follows)
+#   7 0x4BA5C4 (eax)  derby results tab: the network results (list, winner, awards)         (jne after push / fstp)
+#   8 0x4DC194 (ecx)  HUD: Data.Overlay.HUD.FragDerbyOnline instead of ...FragDerby (lives)   (jne)
+# The flags are made by "cmp" only; pushad / popad keep every register (eax holds ctx at several sites).
+.globl s_fn1, s_fn2, s_fn3, s_fn4, s_fn5, s_fn6, s_fn7, s_fn8
+.macro FNET name, reg, back, site
+\name:
+    cmp  dword ptr [\reg+0x4b0],5
+    je   1f
+    pushad
+    push \site
+    call fragnet_on
+    add  esp,4
+    mov  dword ptr [fn_res],eax
+    popad
+    cmp  dword ptr [fn_res],1
+1:  jmp  dword ptr [\back]
+.endm
+FNET s_fn1, edx, x_48f11e, 1
+FNET s_fn2, eax, x_48f24c, 2
+FNET s_fn3, edx, x_48f423, 3
+FNET s_fn4, eax, x_4904db, 4
+FNET s_fn5, eax, x_490b7c, 5
+FNET s_fn6, ecx, x_490c30, 6
+FNET s_fn7, eax, x_4ba5cb, 7
+FNET s_fn8, ecx, x_4dc19b, 8
+.balign 4
+fn_res:   .long 0
+x_48f11e: .long 0x48f11e
+x_48f24c: .long 0x48f24c
+x_48f423: .long 0x48f423
+x_4904db: .long 0x4904db
+x_490b7c: .long 0x490b7c
+x_490c30: .long 0x490c30
+x_4ba5cb: .long 0x4ba5cb
+x_4dc19b: .long 0x4dc19b

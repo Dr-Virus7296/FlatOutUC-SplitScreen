@@ -294,14 +294,23 @@ do
 	-- rule  : value for PreRace.Rules (or nil, the track decides)
 	-- extra : fields added to the selection that goes to the lobby (Rules, DerbyType, NumHunters, ModeTag)
 	-- backname : menu to return to
+	-- v61: SPLIT_FRAG = a frag derby (deathmatch) is being chosen: the track options get the row MINUTES (SingleRaceMenu.bed),
+	-- and the chosen minutes go to the lobby as the time limit (selection.Laps = PreRace.Laps, read by d3d9.dll's network rules).
 	function splitpick(id,rule,extra,backname)
 		local f=function()
 			local back=entermenu(backname or "menu_singleplayer")
 			local ok=okaction
+			SPLIT_FRAG = (extra ~= nil and extra.DerbyType ~= nil and extra.DerbyType == DERBY_FRAG)
 			if extra then
 				ok=function(selection)
 					for k,v in pairs(extra) do
 						selection[k]=v
+					end
+					if SPLIT_FRAG and selection then
+						local m = SPLIT_FRAG_MIN
+						if type(m) ~= "number" or m < 1 or m > 15 then m = 5 end
+						selection.Laps = m
+						selection.Minutes = m
 					end
 					okaction(selection)
 				end
@@ -495,6 +504,48 @@ do
 		end,
 	}
 
+	-- ---------------------------------------------------------------------------------------------------------
+	-- v61: SPLIT SCREEN frag derby (deathmatch): option "MINUTES" = time limit of the round, 1 ... 15, default 5
+	-- (the network game offers the same 1 ... 15 minutes, default 5). The value lives in SPLIT_FRAG_MIN (Lua) only:
+	-- no PreRace field is used by the menu, so changing the track (which resets Laps, Weather, ...) cannot change it.
+	-- The lobby gets it as selection.Laps (SingleplayerMenu.bed) and puts it into PreRace.Laps; d3d9.dll turns it into
+	-- the time limit of the network rules (minutes * 60000 ms).
+	-- ---------------------------------------------------------------------------------------------------------
+	local split_min_data, split_min_vis = {}, {}
+	for n = 1, 15 do split_min_data[n] = n; split_min_vis[n] = L(tostring(n)) end
+	local split_min_title = L"MINUTES"
+	if MULTIPLAYER_MINUTES ~= nil then split_min_title = MULTIPLAYER_MINUTES end	-- the game's own (translated) label of the network game
+	local split_min_option = {
+		title = split_min_title,
+		visualdata = split_min_vis,
+		data = split_min_data,
+		action = function(oldvalue, newvalue)
+			local v = split_min_data[newvalue]
+			if v then SPLIT_FRAG_MIN = v end
+		end,
+	}
+	-- the row shows SPLIT_FRAG_MIN (the menu's own refresh would put every row without a PreRace field back to its first value)
+	local function split_min_show()
+		pcall(function()
+			local m = SPLIT_FRAG_MIN
+			if type(m) ~= "number" or m < 1 or m > 15 then m = 5; SPLIT_FRAG_MIN = 5 end
+			local f = split_min_option.frame
+			if f and f.value then
+				f.value.value = m
+				f.value:setTitle()
+			end
+		end)
+	end
+	if not pcall(function()
+		local orig = menu_singleplayer_trackselection.buttonChange
+		if not orig then error("no buttonChange") end
+		menu_singleplayer_trackselection.buttonChange = function(self, oldbutton, newbutton)
+			local r = orig(self, oldbutton, newbutton)
+			if singlerace_selected and SPLIT_FRAG then split_min_show() end
+			return r
+		end
+	end) then okall = false end
+
 	-- SPLIT_BOTS_NUM is set when a split screen race has been selected. GameFlow.ClearRace() (called by the lobby
 	-- when the race starts) may reset PreRace, so the value is re-applied right after it. It is dropped again as soon
 	-- as the main menu is entered, so other game modes are never affected.
@@ -517,6 +568,7 @@ do
 			EnterMenu = function(menuname)
 				if menuname == "menu_mainmenu" then
 					SPLIT_BOTS_NUM = nil
+					SPLIT_FRAG = false	--// v61: the MINUTES row only for a split screen frag derby
 				end
 				return origenter(menuname)
 			end
@@ -597,8 +649,24 @@ do
 					for i,v in ipairs(split_bots_data) do if v == cur then ok2 = true end end
 					if not ok2 then pcall(function() db.GameFlow.PreRace.NumPlayers = 12 end) end
 				end
-				local has = false
-				for i,v in ipairs(opts) do if v == split_bots_option then has = true end end
+				local has, hasmin = false, false
+				for i,v in ipairs(opts) do
+					if v == split_bots_option then has = true end
+					if v == split_min_option then hasmin = true end
+				end
+				--// v61: frag derby (deathmatch): row MINUTES = time limit of the network rules (SPLIT_FRAG is set by splitpick)
+				if SPLIT_FRAG and not hasmin then
+					local t = {}
+					for i,v in ipairs(opts) do t[i]=v end
+					t[table.getn(t)+1] = split_min_option
+					track_options = t
+					opts = t
+				elseif not SPLIT_FRAG and hasmin then
+					local t = {}
+					for i,v in ipairs(opts) do if v ~= split_min_option then table.insert(t, v) end end
+					track_options = t
+					opts = t
+				end
 				if not has then
 					local t = {}
 					for i,v in ipairs(opts) do t[i]=v end
@@ -616,7 +684,9 @@ do
 					opts = t
 				end
 			end
-			return orig(opts, pos)
+			local r = orig(opts, pos)
+			if singlerace_selected and SPLIT_FRAG then split_min_show() end
+			return r
 		end
 	end) then okall = false end
 

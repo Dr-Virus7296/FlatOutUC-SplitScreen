@@ -50,6 +50,15 @@ HOOK_OLD = {
     0x4EE080: bytes.fromhex('83ec2081f900020000'),
     0x489768: bytes.fromhex('8d4ccb40d9542428'),
     0x41AD06: bytes.fromhex('bfa8c96d00'),
+    # v61: frag derby with network rules (cmp dword [reg+0x4B0],5)
+    0x48F117: bytes.fromhex('83bab004000005'),
+    0x48F245: bytes.fromhex('83b8b004000005'),
+    0x48F41C: bytes.fromhex('83bab004000005'),
+    0x4904D4: bytes.fromhex('83b8b004000005'),
+    0x490B75: bytes.fromhex('83b8b004000005'),
+    0x490C29: bytes.fromhex('83b9b004000005'),
+    0x4BA5C4: bytes.fromhex('83b8b004000005'),
+    0x4DC194: bytes.fromhex('83b9b004000005'),
 }
 def orig(va, n):
     if va in PLAIN_DATA: return PLAIN_DATA[va][0]
@@ -99,12 +108,21 @@ HOOKS = [  # va, length replaced, opcode, payload symbol
     (0x4EE080, 9, 0xE9, "s_hpart"),     # v51: HUD particles (nitro flames) into the right quarter / view
     (0x41AD06, 5, 0xE9, "s_eng"),       # v56: own FMOD channel group for the engine of every human car
     (0x489768, 8, 0xE9, "s_fade"),      # v52: reset flash only in the player's own quarter / view
+    # v61: frag derby in split screen with the rules of the network game (FragDerbyOnline)
+    (0x48F117, 7, 0xE9, "s_fn1"),
+    (0x48F245, 7, 0xE9, "s_fn2"),
+    (0x48F41C, 7, 0xE9, "s_fn3"),
+    (0x4904D4, 7, 0xE9, "s_fn4"),
+    (0x490B75, 7, 0xE9, "s_fn5"),
+    (0x490C29, 7, 0xE9, "s_fn6"),
+    (0x4BA5C4, 7, 0xE9, "s_fn7"),
+    (0x4DC194, 7, 0xE9, "s_fn8"),
 ]
 # sanity: what the original must contain at the hook sites (verified here, the DLL verifies it again at run time)
 EXPECT = {0x5AA9A7: "33f6395d04", 0x4697B0: "8b4134740c", 0x48AC00: "e89b960600", 0x469295: "68000a0000",
           0x4692D6: "8946248bc3", 0x46931E: "8bd1897924", 0x4DEF96: "e8d5d00000", 0x4EC19D: "e81e060000",
           0x4682C3: "e8c80f0000", 0x469459: "e812e3ffff", 0x48ACFA: "e8e15affff", 0x41AE60: "5153568bf0", 0x480707: "e8e497f9ff",
-          0x46C010: "83b9b004000009", 0x465B5C: "39bcb354280000", 0x4697F3: "89be84020000", 0x4CA6E9: "53b84c896e00", 0x4F4325: "83e8027502dcc0", 0x489873: "e888550500", 0x5DBFC0: "8b44240481ec5c030000", 0x5DC04F: "6880c15d00", 0x4DEF2E: "8b0dc08f2909", 0x4DEF56: "e8d5880000", 0x4B16F7: "e8f4060000", 0x4E8279: "e8f219ffff", 0x4E7E12: "8bbfc4020000", 0x4DEECA: "0f94c283f805", 0x4E3F7B: "0f94c15556", 0x4E0924: "837c2474000f8594000000", 0x4E09BA: "e881050100", 0x4E6EA0: "81ec8c000000", 0x5AAB26: "8b432c85c0", 0x4696BC: "898ba40200008983a8020000", 0x4EE080: "83ec2081f900020000", 0x489768: "8d4ccb40d9542428", 0x41AD06: "bfa8c96d00"}
+          0x46C010: "83b9b004000009", 0x465B5C: "39bcb354280000", 0x4697F3: "89be84020000", 0x4CA6E9: "53b84c896e00", 0x4F4325: "83e8027502dcc0", 0x489873: "e888550500", 0x5DBFC0: "8b44240481ec5c030000", 0x5DC04F: "6880c15d00", 0x4DEF2E: "8b0dc08f2909", 0x4DEF56: "e8d5880000", 0x4B16F7: "e8f4060000", 0x4E8279: "e8f219ffff", 0x4E7E12: "8bbfc4020000", 0x4DEECA: "0f94c283f805", 0x4E3F7B: "0f94c15556", 0x4E0924: "837c2474000f8594000000", 0x4E09BA: "e881050100", 0x4E6EA0: "81ec8c000000", 0x5AAB26: "8b432c85c0", 0x4696BC: "898ba40200008983a8020000", 0x4EE080: "83ec2081f900020000", 0x489768: "8d4ccb40d9542428", 0x41AD06: "bfa8c96d00", 0x48F117: "83bab004000005", 0x48F245: "83b8b004000005", 0x48F41C: "83bab004000005", 0x4904D4: "83b8b004000005", 0x490B75: "83b8b004000005", 0x490C29: "83b9b004000005", 0x4BA5C4: "83b8b004000005", 0x4DC194: "83b9b004000005"}
 NAMEDIAG = os.environ.get("NAMEDIAG") == "1"   # NAMEDIAG=1: write namelog.txt (player-name diagnostics in split screen); default off
 DIAG = os.environ.get("DIAG") == "1"   # DIAG=1: diagnostics (splitlog.txt, hot keys, FMOD call counters, s_snd hook); default off
 if not DIAG: HOOKS = [h for h in HOOKS if h[3] not in ("s_snd", "s_dbar")]
