@@ -11,6 +11,11 @@ It works as a `d3d9.dll` proxy placed next to the game. **`Fouc.exe` on disk is 
 
 > Status: experimental community project. Reports with `multiscreen.log` attached are very welcome (see [Troubleshooting](#troubleshooting)).
 
+## Community forks
+
+- **[FlatOutUC-SplitScreen-DXVK](https://github.com/Nate1562/FlatOutUC-SplitScreen-DXVK)** by Nate1562  
+  Improved performance at high resolutions (especially 4K with 4 players) using DXVK + LAA support.
+
 ## Features
 
 **Players and controllers**
@@ -129,5 +134,3 @@ The output file must be named `d3d9.dll` (the name is written into the DLL's exp
 
 This is an unofficial fan modification. It contains no code or assets of the game; you need your own copy of *FlatOut: Ultimate Carnage*. Not affiliated with or endorsed by the game's developers or publishers. Add a license file of your choice (for example MIT) before publishing.
 
-
-Improved performance version: https://github.com/Nate1562/FlatOutUC-SplitScreen-DXVK
