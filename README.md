@@ -128,3 +128,6 @@ The output file must be named `d3d9.dll` (the name is written into the DLL's exp
 ## Legal
 
 This is an unofficial fan modification. It contains no code or assets of the game; you need your own copy of *FlatOut: Ultimate Carnage*. Not affiliated with or endorsed by the game's developers or publishers. Add a license file of your choice (for example MIT) before publishing.
+
+
+Improved performance version: https://github.com/Nate1562/FlatOutUC-SplitScreen-DXVK
